@@ -1,4 +1,22 @@
-# Яндекс Алиса + Gemini + Serper на Vercel
+# Яндекс Алиса + Gemini + Serper (Netlify или Vercel)
+
+## Вариант без телефона — Netlify
+
+Если Vercel не принимает ваш номер телефона, используйте Netlify: там регистрация по почте или через GitHub.
+
+[![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/alexhorshevich-spec/alice-gem)
+
+1. Нажмите кнопку выше и войдите в Netlify через GitHub.
+2. Netlify попросит значения переменных: вставьте `GEMINI_API_KEY` (ключ из https://aistudio.google.com/app/apikey). `SERPER_API_KEY` можно оставить пустым.
+3. Нажмите **Save & Deploy** и дождитесь статуса **Published**.
+4. Скопируйте адрес сайта (например, `https://ИМЯ.netlify.app`) и добавьте в конец `/api`.
+5. Откройте `https://ИМЯ.netlify.app/api` в браузере — должно появиться `"ok": true`.
+6. В Яндекс Диалогах вставьте этот адрес в **Webhook URL**, включите **Использовать хранилище данных в навыке**, выберите доступ **Приватный** и опубликуйте.
+
+Если ключ нужно поменять: Netlify → Site configuration → Environment variables, затем Deploys → Trigger deploy.
+
+## Вариант с Vercel
+
 
 Готовый шаблон вебхука для навыка Яндекс Алисы. Вам не нужно редактировать код: разместите этот репозиторий в Vercel, добавьте два API-ключа и укажите адрес вебхука в Яндекс Диалогах.
 

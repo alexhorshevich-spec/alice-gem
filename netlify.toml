@@ -1,0 +1,11 @@
+[build]
+  command = ""
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+[template.environment]
+  GEMINI_API_KEY = "Ключ Gemini из Google AI Studio (обязательно)"
+  SERPER_API_KEY = "Ключ Serper для поиска в интернете (можно оставить пустым)"
