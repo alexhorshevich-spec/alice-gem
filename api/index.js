@@ -1,5 +1,5 @@
 const DEFAULT_MODEL = "gemini-4-neon";
-const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite,gemini-3.1-flash-lite";
 const FALLBACK_RESERVE_MS = 1400;
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
@@ -131,8 +131,10 @@ async function askGemini(text, history, searchContext, timeoutMs, modelName, use
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
-  const { response, data } = await fetchJson(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+  const startedAt = Date.now();
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  let { response, data } = await fetchJson(
+    url,
     {
       method: "POST",
       headers: {
@@ -143,6 +145,14 @@ async function askGemini(text, history, searchContext, timeoutMs, modelName, use
     },
     timeoutMs
   );
+  if (response.status === 400 && /^gemini-3/.test(model) && timeoutMs - (Date.now() - startedAt) > 400) {
+    // Model does not accept the thinking setting: retry once without it.
+    ({ response, data } = await fetchJson(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(buildGeminiBody(model, contents, useGoogleSearch, false))
+    }, timeoutMs - (Date.now() - startedAt)));
+  }
 
   if (!response.ok) {
     const status = Number(response.status);
@@ -172,7 +182,7 @@ function isGemini4(model) {
   return /^gemini-4/.test(model);
 }
 
-function buildGeminiBody(model, contents, useGoogleSearch) {
+function buildGeminiBody(model, contents, useGoogleSearch, minimalThinking = true) {
   const body = {
     systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
     contents,
@@ -181,6 +191,8 @@ function buildGeminiBody(model, contents, useGoogleSearch) {
       ? { maxOutputTokens: 1024, thinkingConfig: { thinkingLevel: "low" } }
       : { temperature: 0.7, maxOutputTokens: 240 }
   };
+  // Gemini 3.x models: minimal thinking makes voice answers much faster.
+  if (minimalThinking && /^gemini-3/.test(model)) body.generationConfig.thinkingConfig = { thinkingLevel: "minimal" };
   // Built-in Google Search grounding: no extra API key needed.
   if (useGoogleSearch) body.tools = [{ google_search: {} }];
   return body;
@@ -192,7 +204,7 @@ const NO_SEARCH_NOTE = "(Служебно: поиск в интернете се
 // The main model's answer is preferred; if it fails or is too slow, the fallback answer is used.
 async function askWithFallback(text, history, searchContext, useGoogleSearch, remainingMs, diag = []) {
   const primary = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
-  const fallback = String(process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL).trim();
+  const fallback = String(process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL);
 
   const attempt = async (model, withSearch, budget, note = "") => {
     const t0 = Date.now();
@@ -206,16 +218,20 @@ async function askWithFallback(text, history, searchContext, useGoogleSearch, re
     }
   };
 
+  const fallbacks = fallback.split(",").map(m => m.trim()).filter(m => m && m !== primary);
   const budget = remainingMs() - 300;
-  if (!fallback || fallback === primary) return attempt(primary, useGoogleSearch, budget);
+  if (!fallbacks.length) return attempt(primary, useGoogleSearch, budget);
 
-  const fallbackPromise = attempt(fallback, useGoogleSearch, budget)
+  const askFallback = model => attempt(model, useGoogleSearch, budget)
     .catch(error => {
       if (!useGoogleSearch || error?.message === "MISSING_GEMINI_KEY") throw error;
       // Google Search grounding may be unavailable on a free key: answer without search,
       // but make sure the model does not invent live data.
-      return attempt(fallback, false, remainingMs() - 300, NO_SEARCH_NOTE);
+      return attempt(model, false, remainingMs() - 300, NO_SEARCH_NOTE);
     });
+  // The first fallback model that answers wins.
+  const fallbackPromise = Promise.any(fallbacks.map(askFallback))
+    .catch(error => { throw error?.errors?.[0] || error; });
   fallbackPromise.catch(() => {});
 
   try {
