@@ -186,30 +186,39 @@ function buildGeminiBody(model, contents, useGoogleSearch) {
   return body;
 }
 
-// Tries the main model first and falls back to a fast model if it fails or is too slow.
-async function askWithFallback(text, history, searchContext, useGoogleSearch, remainingMs) {
+// Asks the main model and a fast fallback model at the same time.
+// The main model's answer is preferred; if it fails or is too slow, the fallback answer is used.
+async function askWithFallback(text, history, searchContext, useGoogleSearch, remainingMs, diag = []) {
   const primary = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
   const fallback = String(process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL).trim();
-  const hasFallback = fallback && fallback !== primary;
+
+  const attempt = async (model, withSearch, budget) => {
+    const t0 = Date.now();
+    try {
+      const answer = await askGemini(text, history, searchContext, budget, model, withSearch);
+      diag.push(`${model}${withSearch ? "+search" : ""}: ok ${Date.now() - t0}ms`);
+      return { answer, model: model + (useGoogleSearch && !withSearch ? " (no search)" : "") };
+    } catch (error) {
+      diag.push(`${model}${withSearch ? "+search" : ""}: ${error?.name === "AbortError" ? "timeout" : error?.message} ${Date.now() - t0}ms`);
+      throw error;
+    }
+  };
+
+  const budget = remainingMs() - 300;
+  if (!fallback || fallback === primary) return attempt(primary, useGoogleSearch, budget);
+
+  const fallbackPromise = attempt(fallback, useGoogleSearch, budget)
+    .catch(error => {
+      if (!useGoogleSearch || error?.message === "MISSING_GEMINI_KEY") throw error;
+      // Google Search grounding may be unavailable on a free key: answer without search.
+      return attempt(fallback, false, remainingMs() - 300);
+    });
+  fallbackPromise.catch(() => {});
 
   try {
-    const budget = hasFallback ? remainingMs() - FALLBACK_RESERVE_MS : remainingMs() - 300;
-    const answer = await askGemini(text, history, searchContext, budget, primary, useGoogleSearch);
-    return { answer, model: primary };
-  } catch (error) {
-    if (!hasFallback || error?.message === "MISSING_GEMINI_KEY" || error?.message === "INVALID_MODEL_NAME") throw error;
-    console.warn(`Model ${primary} failed (${error?.message || error?.name}); falling back to ${fallback}.`);
-    try {
-      const budget = useGoogleSearch ? remainingMs() - 900 : remainingMs() - 300;
-      const answer = await askGemini(text, history, searchContext, budget, fallback, useGoogleSearch);
-      return { answer, model: fallback };
-    } catch (fallbackError) {
-      // Google Search grounding may be unavailable on a free key: answer without search instead of failing.
-      if (!useGoogleSearch || fallbackError?.message === "MISSING_GEMINI_KEY") throw fallbackError;
-      console.warn(`Google Search failed (${fallbackError?.message || fallbackError?.name}); answering without search.`);
-      const answer = await askGemini(text, history, searchContext, remainingMs() - 300, fallback, false);
-      return { answer, model: `${fallback} (no search)` };
-    }
+    return await attempt(primary, useGoogleSearch, budget);
+  } catch {
+    return await fallbackPromise;
   }
 }
 
@@ -259,6 +268,7 @@ export default async function handler(req, res) {
     ));
   }
 
+  const diag = [];
   try {
     let searchContext = "";
     const wantsSearch = isSearchIntent(text);
@@ -269,7 +279,7 @@ export default async function handler(req, res) {
 
     // Without a Serper key, search is done by Gemini's built-in Google Search tool.
     const useGoogleSearch = wantsSearch && !searchContext;
-    const { answer, model } = await askWithFallback(text, oldHistory, searchContext, useGoogleSearch, remainingMs);
+    const { answer, model } = await askWithFallback(text, oldHistory, searchContext, useGoogleSearch, remainingMs, diag);
     console.log(`Answered by ${model}${useGoogleSearch ? " with Google Search" : ""}.`);
 
     const history = [
@@ -280,11 +290,14 @@ export default async function handler(req, res) {
 
     const result = aliceResponse(answer, false, history);
     result.session_state.model = model;
+    result.session_state.diag = diag;
     return res.status(200).json(result);
   } catch (error) {
-    const safeError = error?.message === "AbortError" ? "TIME_BUDGET_EXHAUSTED" : error;
+    const safeError = error?.message === "AbortError" || error?.name === "AbortError" ? new Error("TIME_BUDGET_EXHAUSTED") : error;
     console.warn("Alice webhook returned a fallback response:", safeError?.message || "unknown error");
-    return res.status(200).json(aliceResponse(errorForUser(safeError), false, oldHistory));
+    const failed = aliceResponse(errorForUser(safeError), false, oldHistory);
+    failed.session_state.diag = diag;
+    return res.status(200).json(failed);
   }
 }
 
