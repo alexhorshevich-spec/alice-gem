@@ -199,8 +199,17 @@ async function askWithFallback(text, history, searchContext, useGoogleSearch, re
   } catch (error) {
     if (!hasFallback || error?.message === "MISSING_GEMINI_KEY" || error?.message === "INVALID_MODEL_NAME") throw error;
     console.warn(`Model ${primary} failed (${error?.message || error?.name}); falling back to ${fallback}.`);
-    const answer = await askGemini(text, history, searchContext, remainingMs() - 300, fallback, useGoogleSearch);
-    return { answer, model: fallback };
+    try {
+      const budget = useGoogleSearch ? remainingMs() - 900 : remainingMs() - 300;
+      const answer = await askGemini(text, history, searchContext, budget, fallback, useGoogleSearch);
+      return { answer, model: fallback };
+    } catch (fallbackError) {
+      // Google Search grounding may be unavailable on a free key: answer without search instead of failing.
+      if (!useGoogleSearch || fallbackError?.message === "MISSING_GEMINI_KEY") throw fallbackError;
+      console.warn(`Google Search failed (${fallbackError?.message || fallbackError?.name}); answering without search.`);
+      const answer = await askGemini(text, history, searchContext, remainingMs() - 300, fallback, false);
+      return { answer, model: `${fallback} (no search)` };
+    }
   }
 }
 
