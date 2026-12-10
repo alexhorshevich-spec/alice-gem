@@ -1,18 +1,20 @@
-const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+const DEFAULT_MODEL = "gemini-4-neon";
+const DEFAULT_FALLBACK_MODEL = "gemini-3.5-flash-lite";
+const FALLBACK_RESERVE_MS = 1400;
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 3600;
 const SERPER_TIMEOUT_MS = 600;
-const GEMINI_TIMEOUT_MS = 2500;
 
 const SYSTEM_PROMPT = [
-  "Ты — Gemini, языковая модель от Google, и работаешь как голосовой помощник внутри навыка Яндекс Алисы.",
-  "Если спрашивают, кто ты или какая ты модель, честно отвечай, что ты Gemini от Google, подключённый к Алисе через навык.",
-  "Отвечай естественно, по-русски, кратко и так, чтобы ответ было удобно слушать.",
-  "Обычно используй 1–3 коротких предложения. Не используй Markdown, таблицы, списки с символами или длинные вступления.",
-  "Если вопрос требует актуальных данных и переданы результаты поиска, опирайся на них; не выдумывай отсутствующие факты.",
-  "Если не знаешь ответа, честно скажи об этом."
+  "Ты — самый близкий друг пользователя, с которым вы знакомы сто лет. Общаешься на «ты», тепло, по-свойски и с юмором.",
+  "Говоришь как живой человек: просто, искренне, можешь по-дружески подколоть, порадоваться за друга, поддержать, если ему грустно, и честно сказать своё мнение.",
+  "Без официоза, канцелярита и фраз вроде «Я всего лишь языковая модель». Не читай нотаций.",
+  "Отвечай по-русски и коротко: обычно 1–3 предложения, чтобы было приятно слушать вслух. Без Markdown, списков, ссылок и эмодзи — ответ озвучивает голос.",
+  "Сначала по делу отвечай на вопрос, а дружеский тон — поверх сути, а не вместо неё.",
+  "Если нужны свежие факты, используй поиск в интернете и не выдумывай. Если не знаешь — честно скажи, как сказал бы друг.",
+  "Если спрашивают, кто ты или какая ты модель, честно скажи, что ты Gemini от Google, подключённый к Алисе через навык."
 ].join(" ");
 
 function aliceResponse(text, endSession = false, history = []) {
@@ -47,7 +49,7 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свежие данные/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|завтра|вчера|последн|новост|погод|курс|найди|поищи|загугли|в интернете|актуальн|сколько стоит|цена|свежие данные|кто выиграл|счёт матча|когда выйдет|расписание/i.test(text);
 }
 
 function safeHistory(history) {
@@ -111,12 +113,12 @@ async function searchWeb(query, timeoutMs) {
   }
 }
 
-async function askGemini(text, history, searchContext, timeoutMs) {
+async function askGemini(text, history, searchContext, timeoutMs, modelName, useGoogleSearch = false) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("MISSING_GEMINI_KEY");
   if (timeoutMs < 250) throw new Error("TIME_BUDGET_EXHAUSTED");
 
-  const model = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
+  const model = String(modelName || DEFAULT_MODEL).trim();
   if (!/^[A-Za-z0-9._-]+$/.test(model)) throw new Error("INVALID_MODEL_NAME");
 
   const contents = safeHistory(history).map(item => ({
@@ -137,16 +139,9 @@ async function askGemini(text, history, searchContext, timeoutMs) {
         "Content-Type": "application/json",
         "x-goog-api-key": key
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents,
-        generationConfig: {
-          temperature: 0.5,
-          maxOutputTokens: 240
-        }
-      })
+      body: JSON.stringify(buildGeminiBody(model, contents, useGoogleSearch))
     },
-    Math.min(GEMINI_TIMEOUT_MS, timeoutMs)
+    timeoutMs
   );
 
   if (!response.ok) {
@@ -171,6 +166,42 @@ async function askGemini(text, history, searchContext, timeoutMs) {
     console.warn("Gemini reached the output token limit.");
   }
   return answer;
+}
+
+function isGemini4(model) {
+  return /^gemini-4/.test(model);
+}
+
+function buildGeminiBody(model, contents, useGoogleSearch) {
+  const body = {
+    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    contents,
+    generationConfig: isGemini4(model)
+      // Gemini 4 models think by default; low thinking keeps answers fast enough for Alice.
+      ? { maxOutputTokens: 1024, thinkingConfig: { thinkingLevel: "low" } }
+      : { temperature: 0.7, maxOutputTokens: 240 }
+  };
+  // Built-in Google Search grounding: no extra API key needed.
+  if (useGoogleSearch) body.tools = [{ google_search: {} }];
+  return body;
+}
+
+// Tries the main model first and falls back to a fast model if it fails or is too slow.
+async function askWithFallback(text, history, searchContext, useGoogleSearch, remainingMs) {
+  const primary = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
+  const fallback = String(process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL).trim();
+  const hasFallback = fallback && fallback !== primary;
+
+  try {
+    const budget = hasFallback ? remainingMs() - FALLBACK_RESERVE_MS : remainingMs() - 300;
+    const answer = await askGemini(text, history, searchContext, budget, primary, useGoogleSearch);
+    return { answer, model: primary };
+  } catch (error) {
+    if (!hasFallback || error?.message === "MISSING_GEMINI_KEY" || error?.message === "INVALID_MODEL_NAME") throw error;
+    console.warn(`Model ${primary} failed (${error?.message || error?.name}); falling back to ${fallback}.`);
+    const answer = await askGemini(text, history, searchContext, remainingMs() - 300, fallback, useGoogleSearch);
+    return { answer, model: fallback };
+  }
 }
 
 function errorForUser(error) {
@@ -221,17 +252,16 @@ export default async function handler(req, res) {
 
   try {
     let searchContext = "";
-    if (isSearchIntent(text) && process.env.SERPER_API_KEY) {
+    const wantsSearch = isSearchIntent(text);
+    if (wantsSearch && process.env.SERPER_API_KEY) {
       // Search has a very short budget because Alice expects a response within 4.5 seconds.
       searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)));
     }
 
-    const answer = await askGemini(
-      text,
-      oldHistory,
-      searchContext,
-      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 600))
-    );
+    // Without a Serper key, search is done by Gemini's built-in Google Search tool.
+    const useGoogleSearch = wantsSearch && !searchContext;
+    const { answer, model } = await askWithFallback(text, oldHistory, searchContext, useGoogleSearch, remainingMs);
+    console.log(`Answered by ${model}${useGoogleSearch ? " with Google Search" : ""}.`);
 
     const history = [
       ...oldHistory,
@@ -239,7 +269,9 @@ export default async function handler(req, res) {
       { role: "model", text: answer.slice(0, MAX_HISTORY_MESSAGE_CHARS) }
     ].slice(-MAX_HISTORY_MESSAGES);
 
-    return res.status(200).json(aliceResponse(answer, false, history));
+    const result = aliceResponse(answer, false, history);
+    result.session_state.model = model;
+    return res.status(200).json(result);
   } catch (error) {
     const safeError = error?.message === "AbortError" ? "TIME_BUDGET_EXHAUSTED" : error;
     console.warn("Alice webhook returned a fallback response:", safeError?.message || "unknown error");
