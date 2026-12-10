@@ -5,7 +5,7 @@ const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 3900;
-const SERPER_TIMEOUT_MS = 1100;
+const SERPER_TIMEOUT_MS = 1500;
 
 const SYSTEM_PROMPT = [
   "Ты — самый близкий друг пользователя, с которым вы знакомы сто лет. Общаешься на «ты», тепло, по-свойски и с юмором.",
@@ -13,7 +13,7 @@ const SYSTEM_PROMPT = [
   "Без официоза, канцелярита и фраз вроде «Я всего лишь языковая модель». Не читай нотаций.",
   "Отвечай по-русски и коротко: обычно 1–3 предложения, чтобы было приятно слушать вслух. Без Markdown, списков, ссылок и эмодзи — ответ озвучивает голос.",
   "Сначала по делу отвечай на вопрос, а дружеский тон — поверх сути, а не вместо неё.",
-  "Если нужны свежие факты, используй поиск в интернете и не выдумывай. Если не знаешь — честно скажи, как сказал бы друг.",
+  "Если нужны свежие факты, используй поиск в интернете и не выдумывай. Твои знания могут быть устаревшими: результатам поиска доверяй больше, чем своей памяти. Если не знаешь — честно скажи, как сказал бы друг.",
   "Если спрашивают, кто ты или какая ты модель, честно скажи, что ты Gemini от Google, подключённый к Алисе через навык."
 ].join(" ");
 
@@ -135,7 +135,7 @@ async function askGemini(text, history, searchContext, timeoutMs, modelName, use
   }));
 
   const prompt = searchContext
-    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nИспользуй их только там, где они относятся к вопросу.`
+    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nЭто свежие данные из интернета на сегодня, они новее твоих знаний. Если они противоречат тому, что ты знаешь, верь им, а не своей памяти, и не называй их фейком. Используй их только там, где они относятся к вопросу.`
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
@@ -301,7 +301,7 @@ export default async function handler(req, res) {
     const wantsSearch = isSearchIntent(text);
     if (wantsSearch && process.env.SERPER_API_KEY) {
       // Search has a very short budget because Alice expects a response within 4.5 seconds.
-      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)), diag);
+      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2300)), diag);
     }
 
     // Without a Serper key, search is done by Gemini's built-in Google Search tool.
