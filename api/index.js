@@ -4,7 +4,7 @@ const FALLBACK_RESERVE_MS = 1400;
 const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
 const MAX_ALICE_TEXT = 1024;
-const TOTAL_RESPONSE_BUDGET_MS = 3600;
+const TOTAL_RESPONSE_BUDGET_MS = 3900;
 const SERPER_TIMEOUT_MS = 600;
 
 const SYSTEM_PROMPT = [
@@ -186,16 +186,18 @@ function buildGeminiBody(model, contents, useGoogleSearch) {
   return body;
 }
 
+const NO_SEARCH_NOTE = "(Служебно: поиск в интернете сейчас недоступен. Не придумывай текущие цифры — погоду, курсы, цены, новости, счёт матчей. Если вопрос про свежие данные, честно и по-дружески скажи, что сейчас не можешь это проверить, и подскажи, где глянуть.)";
+
 // Asks the main model and a fast fallback model at the same time.
 // The main model's answer is preferred; if it fails or is too slow, the fallback answer is used.
 async function askWithFallback(text, history, searchContext, useGoogleSearch, remainingMs, diag = []) {
   const primary = String(process.env.GEMINI_MODEL || DEFAULT_MODEL).trim();
   const fallback = String(process.env.GEMINI_FALLBACK_MODEL || DEFAULT_FALLBACK_MODEL).trim();
 
-  const attempt = async (model, withSearch, budget) => {
+  const attempt = async (model, withSearch, budget, note = "") => {
     const t0 = Date.now();
     try {
-      const answer = await askGemini(text, history, searchContext, budget, model, withSearch);
+      const answer = await askGemini(note ? `${text}\n\n${note}` : text, history, searchContext, budget, model, withSearch);
       diag.push(`${model}${withSearch ? "+search" : ""}: ok ${Date.now() - t0}ms`);
       return { answer, model: model + (useGoogleSearch && !withSearch ? " (no search)" : "") };
     } catch (error) {
@@ -210,8 +212,9 @@ async function askWithFallback(text, history, searchContext, useGoogleSearch, re
   const fallbackPromise = attempt(fallback, useGoogleSearch, budget)
     .catch(error => {
       if (!useGoogleSearch || error?.message === "MISSING_GEMINI_KEY") throw error;
-      // Google Search grounding may be unavailable on a free key: answer without search.
-      return attempt(fallback, false, remainingMs() - 300);
+      // Google Search grounding may be unavailable on a free key: answer without search,
+      // but make sure the model does not invent live data.
+      return attempt(fallback, false, remainingMs() - 300, NO_SEARCH_NOTE);
     });
   fallbackPromise.catch(() => {});
 
