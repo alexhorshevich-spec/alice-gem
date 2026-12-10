@@ -5,7 +5,7 @@ const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 3900;
-const SERPER_TIMEOUT_MS = 600;
+const SERPER_TIMEOUT_MS = 1100;
 
 const SYSTEM_PROMPT = [
   "Ты — самый близкий друг пользователя, с которым вы знакомы сто лет. Общаешься на «ты», тепло, по-свойски и с юмором.",
@@ -72,7 +72,8 @@ async function fetchJson(url, options, timeoutMs) {
   }
 }
 
-async function searchWeb(query, timeoutMs) {
+async function searchWeb(query, timeoutMs, diag = []) {
+  const t0 = Date.now();
   const key = process.env.SERPER_API_KEY;
   if (!key || timeoutMs < 150) return "";
 
@@ -92,6 +93,7 @@ async function searchWeb(query, timeoutMs) {
 
     if (!response.ok) {
       console.warn("Serper request failed with HTTP", response.status);
+      diag.push(`serper: HTTP ${response.status} ${Date.now() - t0}ms`);
       return "";
     }
 
@@ -104,11 +106,17 @@ async function searchWeb(query, timeoutMs) {
         return `${i + 1}. ${title}: ${snippet} ${link}`.trim();
       });
 
-    const answerBox = data.answerBox?.answer || data.answerBox?.snippet;
-    if (answerBox) items.unshift(`Краткий ответ поисковика: ${String(answerBox).slice(0, 350)}`);
+    const box = data.answerBox || {};
+    const boxText = [box.title, box.answer, box.snippet, box.temperature && `температура ${box.temperature}`, box.weather, box.precipitation && `осадки ${box.precipitation}`, box.wind && `ветер ${box.wind}`]
+      .filter(Boolean).map(String).join(", ");
+    if (boxText) items.unshift(`Краткий ответ поисковика: ${boxText.slice(0, 400)}`);
+    const kg = data.knowledgeGraph;
+    if (kg && (kg.title || kg.description)) items.push(`Справка: ${[kg.title, kg.description].filter(Boolean).join(" — ").slice(0, 300)}`);
+    diag.push(`serper: ${items.length} results${boxText ? " +answerBox" : ""} ${Date.now() - t0}ms`);
     return items.length ? items.join("\n") : "";
   } catch (error) {
     console.warn("Serper request did not finish in time; continuing without search.");
+    diag.push(`serper: ${error?.name === "AbortError" ? "timeout" : "error"} ${Date.now() - t0}ms`);
     return "";
   }
 }
@@ -293,7 +301,7 @@ export default async function handler(req, res) {
     const wantsSearch = isSearchIntent(text);
     if (wantsSearch && process.env.SERPER_API_KEY) {
       // Search has a very short budget because Alice expects a response within 4.5 seconds.
-      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)));
+      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)), diag);
     }
 
     // Without a Serper key, search is done by Gemini's built-in Google Search tool.
